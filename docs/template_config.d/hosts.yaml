@@ -1,0 +1,6 @@
+# Fragment for ../template_config.yaml: plain YAML included as raw bytes, so it
+# stays flush left and the include site adds the indentation with indent 2.
+# No template action here, therefore include alone is enough.
+# 供 ../template_config.yaml 使用的片段：纯 YAML 以原始字节引入，因此这里顶格书写，
+# 由引用处用 indent 2 补上缩进。这里没有模板动作，所以只用 include 就够了。
+file.example.com: 198.51.100.14

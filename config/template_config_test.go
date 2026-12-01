@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/component/age"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/stretchr/testify/require"
@@ -327,13 +328,147 @@ func TestRenderTemplateFromTOML(t *testing.T) {
 	require.ErrorContains(t, err, "invalid TOML")
 }
 
-func TestSplitTemplateCommand(t *testing.T) {
-	args, err := splitTemplateCommand(`'path/to/program' "argument with spaces" 1 2`)
+func TestRenderTemplateEnvOr(t *testing.T) {
+	t.Setenv("MIHOMO_TEMPLATE_ENV_OR", "present")
+	buf, err := renderTemplate([]byte(`{{ envOr "MIHOMO_TEMPLATE_ENV_OR" "fallback" }} {{ envOr "MIHOMO_TEMPLATE_ENV_OR_MISSING" "fallback" }}`))
 	require.NoError(t, err)
-	require.Equal(t, []string{"path/to/program", "argument with spaces", "1", "2"}, args)
+	require.Equal(t, "present fallback", string(buf))
 
-	_, err = splitTemplateCommand(`'unterminated`)
+	t.Setenv("MIHOMO_TEMPLATE_ENV_OR_EMPTY", "")
+	buf, err = renderTemplate([]byte(`{{ envOr "MIHOMO_TEMPLATE_ENV_OR_EMPTY" "fallback" }}`))
+	require.NoError(t, err)
+	require.Equal(t, "", string(buf))
+}
+
+func TestRenderTemplateToYAML(t *testing.T) {
+	buf, err := renderTemplate([]byte(`{{ toYaml (fromYaml "a: 1\nb: two") }}`))
+	require.NoError(t, err)
+	require.Equal(t, "a: 1\nb: two", string(buf))
+
+	buf, err = renderTemplate([]byte(`value: {{ toYaml "quoted" }}`))
+	require.NoError(t, err)
+	require.Equal(t, "value: quoted", string(buf))
+}
+
+// TestTemplateToYAMLRoundTrip pins the encoding contract: whatever toYaml
+// emits must decode back to the value it was given. A trailing newline inside
+// a string is significant YAML (block scalar chomping), so trimming it would
+// corrupt the value once the rendered config is parsed again.
+func TestTemplateToYAMLRoundTrip(t *testing.T) {
+	values := []interface{}{
+		"plain",
+		"with space",
+		"foo\n",
+		"foo\n\n",
+		"a: 1\nb: two",
+		map[string]interface{}{"a": 1, "b": "two"},
+		[]interface{}{"x", "y\n"},
+	}
+
+	for _, value := range values {
+		encoded, err := templateToYAML(value)
+		require.NoError(t, err)
+
+		var decoded interface{}
+		require.NoError(t, yaml.Unmarshal([]byte(encoded), &decoded), "encoded YAML %q must parse", encoded)
+		require.Equal(t, value, decoded, "encoded YAML %q must decode back to the original value", encoded)
+	}
+}
+
+// TestRenderTemplateToYAMLTrailingNewline covers the case the round-trip guard
+// exists for: a string ending in a newline must survive rendering into a
+// config scalar instead of being flattened by the trailing-newline trim.
+func TestRenderTemplateToYAMLTrailingNewline(t *testing.T) {
+	buf, err := renderTemplate([]byte(`value: {{ toYaml "line\n" }}`))
+	require.NoError(t, err)
+
+	var decoded map[string]interface{}
+	require.NoError(t, yaml.Unmarshal(buf, &decoded))
+	require.Equal(t, "line\n", decoded["value"])
+}
+
+// TestTemplateToTOMLRejectsNil documents the error boundary: toml.Marshal
+// panics on a nil value, so the helper must reject it before that happens.
+func TestTemplateToTOMLRejectsNil(t *testing.T) {
+	_, err := templateToTOML(nil)
 	require.Error(t, err)
+	require.Contains(t, err.Error(), "nil")
+}
+
+func TestRenderTemplateToTOML(t *testing.T) {
+	buf, err := renderTemplate([]byte(`{{ toToml (fromToml "name = \"cfg\"\nport = 7890") }}`))
+	require.NoError(t, err)
+	require.Contains(t, string(buf), `name = "cfg"`)
+	require.Contains(t, string(buf), "port = 7890")
+	require.NotContains(t, string(buf), "\n\n")
+}
+
+func TestRenderTemplateTpl(t *testing.T) {
+	buf, err := renderTemplate([]byte(`{{ tpl "os: {{ .System.OS }}" . }}`))
+	require.NoError(t, err)
+	require.Equal(t, "os: "+runtime.GOOS, string(buf))
+
+	buf, err = renderTemplate([]byte(`{{ $cfg := fromYaml "port: 7890" }}{{ tpl "port: {{ .port }}" $cfg }}`))
+	require.NoError(t, err)
+	require.Equal(t, "port: 7890", string(buf))
+
+	// An empty document renders nothing instead of failing to parse.
+	buf, err = renderTemplate([]byte(`{{ tpl "" . }}`))
+	require.NoError(t, err)
+	require.Equal(t, "", string(buf))
+
+	// The nested document is parsed with the same function set.
+	buf, err = renderTemplate([]byte(`{{ tpl "{{ env \"MIHOMO_TEMPLATE_TPL\" }}" . }}`))
+	require.ErrorContains(t, err, "MIHOMO_TEMPLATE_TPL")
+
+	t.Setenv("MIHOMO_TEMPLATE_TPL", "nested")
+	buf, err = renderTemplate([]byte(`{{ tpl "{{ env \"MIHOMO_TEMPLATE_TPL\" }}" . }}`))
+	require.NoError(t, err)
+	require.Equal(t, "nested", string(buf))
+}
+
+func TestRenderTemplateTplNestingLimit(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	self := `{{ tpl (include "loop.yaml") . }}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "loop.yaml"), []byte(self), 0o644))
+
+	_, err := renderTemplate([]byte(self))
+	require.ErrorContains(t, err, "tpl nesting exceeds 16 levels")
+}
+
+func TestTemplateDataIsMemoized(t *testing.T) {
+	first := templateData()
+	require.Equal(t, first, templateData())
+	require.Equal(t, runtime.GOOS, first.System.OS)
+}
+
+func TestSplitTemplateCommandArgs(t *testing.T) {
+	args, err := splitTemplateCommandArgs(`'path/to/program' "argument with spaces" 1 2`)
+	require.NoError(t, err)
+	require.Equal(t, []string{"path/to/program", "argument with spaces", "1", "2"}, argValues(args))
+	// Single quotes suppress expansion, double quotes allow it.
+	require.Equal(t, []bool{false, true, true, true}, argExpandable(args))
+
+	_, err = splitTemplateCommandArgs(`'unterminated`)
+	require.Error(t, err)
+}
+
+func argValues(args []templateCommandArg) []string {
+	values := make([]string, len(args))
+	for index, arg := range args {
+		values[index] = arg.value
+	}
+	return values
+}
+
+func argExpandable(args []templateCommandArg) []bool {
+	flags := make([]bool, len(args))
+	for index, arg := range args {
+		flags[index] = arg.expandable
+	}
+	return flags
 }
 
 func TestRunTemplateCommand(t *testing.T) {
@@ -420,4 +555,70 @@ func TestRunTemplateCommandEnvExpansion(t *testing.T) {
 	output, err := runTemplateCommand(fmt.Sprintf(`%s %s print '$MIHOMO_CFG_FILE'`, helper, templateCommandHelperFlag))
 	require.NoError(t, err)
 	require.Equal(t, "$MIHOMO_CFG_FILE", strings.TrimSpace(output))
+}
+
+// TestTemplateReferenceConfig renders the shipped reference configuration and
+// asserts the result parses and carries the documented fields. It keeps
+// docs/template_config.yaml honest: a function or field that stops rendering,
+// or a required variable that stops being required, fails here instead of
+// being discovered by a user copying the file.
+func TestTemplateReferenceConfig(t *testing.T) {
+	docPath := filepath.Join("..", "docs", "template_config.yaml")
+	setTemplateConfigFile(t, docPath)
+
+	// Only the documented required variables are set; every other value in the
+	// reference file must come from envOr defaults or literals.
+	t.Setenv("MIHOMO_MIXED_PORT", "7890")
+	t.Setenv("MIHOMO_LOG_LEVEL", "info")
+
+	source, err := os.ReadFile(docPath)
+	require.NoError(t, err)
+	rendered, err := renderTemplate(source)
+	require.NoError(t, err)
+	require.NotContains(t, string(rendered), "{{", "every template action must be evaluated")
+
+	var decoded map[string]any
+	require.NoError(t, yaml.Unmarshal(rendered, &decoded))
+
+	require.Equal(t, 7890, decoded["mixed-port"])
+	require.Equal(t, "info", decoded["log-level"])
+
+	// hosts covers every decode helper in the reference file: fromJson,
+	// fromYaml, fromToml, include, and cmd.
+	hosts, ok := decoded["hosts"].(map[string]any)
+	require.True(t, ok, "hosts must be a mapping")
+	require.Equal(t, "198.51.100.11", hosts["json.example.com"])
+	require.Equal(t, "198.51.100.12", hosts["yaml.example.com"])
+	require.Equal(t, "198.51.100.13", hosts["toml.example.com"])
+	require.Equal(t, "198.51.100.14", hosts["file.example.com"])
+	if runtime.GOOS != "windows" {
+		require.Equal(t, "198.51.100.15", hosts["cmd.example.com"])
+	}
+
+	// toToml feeds the tunnel MTU, toYaml feeds the nested sniffer block.
+	tun, ok := decoded["tun"].(map[string]any)
+	require.True(t, ok, "tun must be a mapping")
+	require.Equal(t, 9000, tun["mtu"])
+	sniffer, ok := decoded["sniffer"].(map[string]any)
+	require.True(t, ok, "sniffer must be a mapping")
+	require.Equal(t, true, sniffer["override-destination"])
+
+	// include plus tpl expand the rules fragment into one rule per entry.
+	rules, ok := decoded["rules"].([]any)
+	require.True(t, ok, "rules must be a sequence")
+	require.Equal(t, []any{
+		"RULE-SET,google,节点选择",
+		"RULE-SET,youtube,节点选择",
+		"RULE-SET,telegram,节点选择",
+		"RULE-SET,private,节点选择",
+		"RULE-SET,cn,节点选择",
+		"RULE-SET,openai,节点选择",
+		"MATCH,节点选择",
+	}, rules)
+
+	// The rendered document must be a loadable mihomo configuration, not just
+	// well-formed YAML.
+	raw, err := UnmarshalRawConfig(rendered)
+	require.NoError(t, err)
+	require.Len(t, raw.Rule, len(rules))
 }

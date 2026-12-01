@@ -1,93 +1,113 @@
 # mihomo template configuration reference
 # mihomo 模板配置参考
 #
-# Render this file with the standalone template command.
-# 使用独立的 template 子命令渲染此文件。
+# Three ways to render this file.
+# 渲染本文件的三种方式。
 #
-# mihomo template ./template_config.yaml
-# mihomo template -o ./rendered.yaml ./template_config.yaml
-# mihomo -t -f ./template_config.yaml
+#   mihomo template ./docs/template_config.yaml
+#   mihomo template -o ./rendered.yaml ./docs/template_config.yaml
+#   mihomo -t -f ./docs/template_config.yaml
 #
-# The normal mihomo configuration path renders templates automatically.
-# mihomo 正常加载主配置时会自动执行模板渲染。
+# Loading a normal configuration renders templates automatically.
+# 加载正常配置时也会自动执行模板渲染。
 #
 # This file is a complete example, not a production-ready configuration.
 # 本文件是完整示例，不代表可直接用于生产环境的配置。
-
-{{- $baseURL := "https://testing.com/rules" -}}
-{{- $ruleSets := tuple "google" "youtube" "telegram" "github" "openai" -}}
-{{- $defaultMode := default "rule" (env "MIHOMO_MODE") -}}
-{{- $logLevel := env "MIHOMO_LOG_LEVEL" | trim | lower -}}
-
-# Set every variable below before validating this example.
-# 校验此示例前请设置下面列出的全部变量。
 #
-# MIHOMO_MIXED_PORT=10801
-# MIHOMO_MODE=rule
-# MIHOMO_LOG_LEVEL=info
-# MIHOMO_API_SECRET=replace-me
-# MIHOMO_PROXY_SERVER=127.0.0.1
-# MIHOMO_PROXY_PORT=1080
-# MIHOMO_PROXY_PASSWORD=replace-me
-# MIHOMO_DEBUG=false
+# Every function mihomo adds is used by a real field below, so rendering this file
+# both produces valid YAML and documents the function.
+# 下面每个 mihomo 新增函数都出现在真实字段里，因此渲染本文件既能产出合法 YAML，
+# 也构成函数文档。
 
-# System values are provided by the mihomo process.
-# System 字段由 mihomo 进程提供。
+# Function    Real field
+# 函数        真实字段
+# env         mixed-port, log-level
+# envOr       mode, secret, proxies, tcp-concurrent
+# expandenv   external-ui-name
+# printf      external-controller-unix, rule-providers
+# include     hosts
+# tpl         rules
+# fromJson    hosts
+# fromYaml    hosts
+# fromToml    hosts, tun.mtu
+# toYaml      sniffer.sniff
+# toToml      tun.mtu
+# cmd         hosts
+
+# Required variables. Rendering fails when one is missing.
+# 必需变量，缺少任意一个都会让渲染失败。
+#   MIHOMO_MIXED_PORT=10801
+#   MIHOMO_LOG_LEVEL=info
 #
-# .System.OS is the operating system name, such as linux.
-# .System.OS 是操作系统名称，例如 linux。
-# .System.Arch is the CPU architecture, such as amd64.
-# .System.Arch 是 CPU 架构名称，例如 amd64。
+# Optional variables, each one gets a default through envOr.
+# 可选变量，每一个都通过 envOr 取得默认值。
+#   MIHOMO_MODE=rule
+#   MIHOMO_API_SECRET=replace-me
+#   MIHOMO_DEBUG=false
+#   MIHOMO_PROXY_SERVER / MIHOMO_PROXY_PORT / MIHOMO_PROXY_PASSWORD
 
-# Environment values should be quoted when they are strings.
-# 环境变量作为字符串使用时应进行 YAML 引号转义。
+# A variable action writes nothing, so each line below trims on the left only.
+# 变量动作不产出内容，因此下面每一行只做左裁剪。
+# Adding a right trim marker would swallow the newline and glue the next comment
+# onto the previous line.
+# 再加上右裁剪标记会把换行吃掉，让下一个注释粘到上一行末尾。
+# The values are computed once and reused by the fields further down.
+# 这些值只计算一次，供下面的字段重复使用。
+{{- $baseURL := "https://testing.com/rules" }}
+{{- $logLevel := env "MIHOMO_LOG_LEVEL" | trim | lower }}
+{{- $ruleSets := tuple "google" "youtube" "telegram" }}
+{{- $extraSets := list "private" "cn" }}
+{{- $allSets := uniq (concat $ruleSets $extraSets) }}
+{{- $groups := dict "proxy" "节点选择" "direct" "DIRECT" }}
+{{- $proxyGroup := get $groups "proxy" }}
+
+# env reads a variable and fails when it is absent. Numeric output stays unquoted,
+# so it lands as a YAML number.
+# env 读取环境变量，变量不存在时报错。数字输出不加引号，落地后就是 YAML 数字。
 mixed-port: {{ env "MIHOMO_MIXED_PORT" }}
 allow-lan: true
 bind-address: "*"
 ipv6: true
-mode: {{ $defaultMode | quote }}
 find-process-mode: strict
+
+# envOr falls back to a default instead of failing, so it fits optional settings.
+# An explicitly empty variable still wins over the default. Values containing YAML
+# punctuation need quote, numbers need int.
+# envOr 在变量缺失时回退到默认值而不报错，适合可选配置。显式设为空字符串的变量
+# 仍然优先于默认值。含 YAML 标点的值需要 quote，数字需要 int。
+mode: {{ envOr "MIHOMO_MODE" "rule" | quote }}
+secret: {{ envOr "MIHOMO_API_SECRET" "replace-me" | quote }}
+
+# Pipelines chain Sprig helpers after env.
+# 管道可以在 env 之后串联 Sprig 函数。
 log-level: {{ $logLevel | quote }}
 
-# The env function fails when the variable is absent.
-# env 函数在变量不存在时会返回错误。
-# An explicitly defined empty variable remains an empty string.
-# 显式设置为空字符串的变量仍然保持为空字符串。
-secret: {{ env "MIHOMO_API_SECRET" | quote }}
+# if, else and eq can drive a real boolean field inline. Environment variables hold
+# strings, so the comparison here stays a string comparison.
+# if、else 与 eq 可以就地决定一个布尔字段。环境变量的值是字符串，因此这里的比较
+# 仍是字符串比较。
+tcp-concurrent: {{ if eq (envOr "MIHOMO_DEBUG" "false") "true" }}true{{ else }}false{{ end }}
 
-# The expandenv function expands shell-style environment references.
-# expandenv 函数会展开 shell 风格的环境变量引用。
-# Use it only when the resulting value is valid in this YAML position.
-# 只有在结果适合当前 YAML 字段时才使用它。
-external-ui-name: {{ expandenv "mihomo-$MIHOMO_MODE-$MIHOMO_LOG_LEVEL" | quote }}
+# expandenv expands $VAR and ${VAR} references from the process environment and fails
+# when one is absent. It does not read the template variables above.
+# expandenv 从进程环境展开 $VAR 与 ${VAR} 引用，缺失时报错。它不会读取上面的模板
+# 变量。
+external-ui-name: {{ expandenv "ui-$MIHOMO_LOG_LEVEL" | quote }}
 
-# if supports conditionals and comparisons.
-# if 支持条件判断和比较操作。
-{{ if eq (env "MIHOMO_DEBUG") "true" }}
-tcp-concurrent: true
-{{ else }}
-tcp-concurrent: false
-{{ end }}
+# .System exposes the running platform: .System.OS (linux, darwin, windows) and
+# .System.Arch (amd64, arm64). Both are used below and again by tun.
+# .System 暴露运行平台：.System.OS（linux、darwin、windows）与 .System.Arch（amd64、
+# arm64）。两者在下面被用到，tun 处也再次使用。
+# printf formats without invoking a shell.
+# printf 只做格式化，不调用 shell。
+external-controller-unix: {{ printf "./run/%s-%s.sock" .System.OS .System.Arch | quote }}
 
-# The system context can select platform-specific configuration.
-# System 上下文可以选择平台相关的配置。
-{{ if eq .System.OS "linux" }}
-tun:
-  enable: false
-  auto-route: true
-{{ else }}
-tun:
-  enable: false
-{{ end }}
-
-# Profile settings follow the regular mihomo configuration schema.
-# Profile 配置遵循 mihomo 原有配置结构。
+# profile follows the regular mihomo schema, no template action involved.
+# profile 遵循 mihomo 原有配置结构，不涉及模板动作。
 profile:
   store-selected: true
   store-fake-ip: true
 
-# DNS values can also be selected conditionally.
-# DNS 配置也可以根据条件选择。
 dns:
   enable: true
   listen: 0.0.0.0:1053
@@ -100,12 +120,13 @@ dns:
     - 223.5.5.5
     - 119.29.29.29
 
-# A tuple creates an ordered list for range.
-# tuple 创建一个可以被 range 遍历的有序列表。
-# Keep a real newline after a YAML mapping key.
-# YAML 映射键后必须保留真实换行。
+# range walks a list and printf builds each value. The range action sits on its own
+# line with a left trim marker, which keeps the newline after the mapping key
+# without leaving blank lines between entries.
+# range 遍历列表，printf 为每一项构造值。range 动作独占一行并带左裁剪标记，这样
+# 既保留了映射键后面的换行，也不会在条目之间留下空行。
 rule-providers:
-{{ range $ruleSets }}
+{{- range $allSets }}
   {{ . }}:
     type: http
     behavior: domain
@@ -113,230 +134,121 @@ rule-providers:
     url: {{ printf "%s/%s.yaml" $baseURL . | quote }}
     path: "./rules/{{ . }}.yaml"
     interval: 86400
-{{ end }}
+{{- end }}
 
-# The same list can generate routing rules.
-# 同一个列表可以生成路由规则。
+# Sprig list helpers reshaped the same data into the rule list: uniq and concat built
+# $allSets, and get read the group name out of a dict.
+# Sprig 列表函数把同一份数据整理成规则列表：uniq 与 concat 生成了 $allSets，
+# 组名则由 get 从字典中取出。
+#
+# The last entry comes from a template fragment. tpl renders text with the full
+# function set and its second argument becomes the dot of that document; include
+# alone would emit the actions unexecuted, so the pair is what makes an
+# include-and-render work. Nesting stops at sixteen levels, so a self-including file
+# cannot exhaust the stack. cmd and env work inside, so render trusted text only.
+# 最后一条来自模板片段。tpl 用完整函数表渲染文本，第二个参数成为该文档的 . ；
+# 只用 include 会把动作原样输出而不执行，因此两者配对才是引入并渲染片段的正确
+# 定式。嵌套超过十六层会报错，自我引用的文件不会耗尽调用栈。子文档可以使用
+# cmd 与 env，因此只应渲染可信文本。
 rules:
-{{ range $ruleSets }}
-  - RULE-SET,{{ . }},节点选择
-{{ end }}
-  - MATCH,节点选择
+{{- range $allSets }}
+  - RULE-SET,{{ . }},{{ $proxyGroup }}
+{{- end }}
+{{ tpl (include "template_config.d/rules.yaml") (dict "ruleSet" "openai" "group" $proxyGroup) | trimSuffix "\n" }}
+  - MATCH,{{ $proxyGroup }}
 
-# Use quote for values that may contain YAML punctuation.
-# 对可能含有 YAML 标点的值使用 quote。
+# fromJson, fromYaml and fromToml decode text into a value, so a decoded record can
+# be read field by field and written into a real mapping. fromJson also accepts
+# JSONC and JSON5: comments, trailing commas, unquoted keys and single quotes.
+# fromJson、fromYaml 与 fromToml 把文本解码成值，因此解码结果可以逐字段读取并写入
+# 真实映射。fromJson 还接受 JSONC 与 JSON5：注释、尾随逗号、不加引号的键与单引号
+# 字符串。
+#
+# include reads a file as raw bytes. A relative path resolves against the
+# configuration directory rather than the process working directory, and a glob
+# pattern concatenates every match in sorted order. The included document here is
+# plain YAML, so it only needs indentation. trimSuffix drops the trailing newline of
+# the file, which indent would otherwise turn into a stray blank line.
+# include 按原始字节读取文件。相对路径以配置文件所在目录为基准，而不是进程工作
+# 目录；glob 模式会按排序顺序拼接全部匹配项。这里被包含的文档是纯 YAML，因此只
+# 需要缩进对齐。trimSuffix 去掉文件末尾的换行，否则 indent 会把它变成一行多余的
+# 空行。
+#
+# cmd runs one program and returns its stdout. The whole command is one string, so
+# quoting inside it groups arguments. There is no shell unless the string holds an
+# unquoted pipe, and Windows would then use cmd.exe instead. printf is absent from a
+# default Windows install, hence the guard.
+# cmd 执行一个程序并返回标准输出。整条命令是一个字符串，内部引号用于分组参数。
+# 除非字符串里出现未加引号的管道符，否则不经过 shell；Windows 上遇到管道会改走
+# cmd.exe。printf 在默认 Windows 安装中不存在，因此这里加了条件保护。
+{{- $jsonHost := fromJson "{\"host\": \"json.example.com\", \"ip\": \"198.51.100.11\"}" }}
+{{- $yamlHost := fromYaml "host: yaml.example.com\nip: 198.51.100.12" }}
+{{- $tomlHost := fromToml "host = 'toml.example.com'\nip = '198.51.100.13'" }}
+{{- $tomlTun := fromToml "mtu = 9000" }}
+hosts:
+  {{ $jsonHost.host }}: {{ $jsonHost.ip }}
+  {{ $yamlHost.host }}: {{ $yamlHost.ip }}
+  {{ $tomlHost.host }}: {{ $tomlHost.ip }}
+{{ include "template_config.d/hosts.yaml" | trimSuffix "\n" | indent 2 }}
+{{- if ne .System.OS "windows" }}
+  cmd.example.com: {{ cmd "printf 198.51.100.15" }}
+{{- end }}
+
+# toYaml encodes a value back to text, so a dict built inside the template can be
+# written into a nested block. toToml does the same for a TOML scalar. toToml always
+# trims the trailing newline. toYaml trims it only when the trimmed text still
+# decodes back, so block-scalar content survives. keys and hasKey inspect the same
+# dict before it is emitted. yaml.Marshal itself nests with four spaces, so this
+# block is deeper than the hand-written two-space fields around it; both are valid.
+# toYaml 把值重新编码成文本，模板里构造的字典因此能直接写进嵌套区块。toToml 对
+# TOML 标量做同样的事。toToml 总会去掉末尾换行；toYaml 仅当去掉后仍能解码回原值
+# 时才去掉，因此块标量里的结尾换行不会被截断。keys 与 hasKey 在输出前检查同一个
+# 字典。yaml.Marshal 本身用四空格缩进，因此这一块的层级比周围手写的两空格字段更
+# 深，两者都合法。
+{{- $sniff := dict "HTTP" (dict "ports" (list 80 8080)) "QUIC" (dict "ports" (list 443)) }}
+sniffer:
+  enable: {{ hasKey $sniff "HTTP" }}
+{{- if eq (len (keys $sniff)) 2 }}
+  override-destination: true
+{{- end }}
+  sniff:
+{{ toYaml $sniff | indent 4 }}
+
+# The same encoders feed ordinary scalars: envOr with int for a port, toToml for a
+# number decoded from TOML.
+# 同样的编码函数也用于普通标量：envOr 配 int 得到端口号，toToml 用于从 TOML 解码
+# 得到的数字。
 proxies:
   - name: "主代理"
     type: socks5
-    server: {{ env "MIHOMO_PROXY_SERVER" | quote }}
-    port: {{ env "MIHOMO_PROXY_PORT" }}
-    password: {{ env "MIHOMO_PROXY_PASSWORD" | quote }}
+    server: {{ envOr "MIHOMO_PROXY_SERVER" "127.0.0.1" | quote }}
+    port: {{ envOr "MIHOMO_PROXY_PORT" "1080" | int }}
+    password: {{ envOr "MIHOMO_PROXY_PASSWORD" "replace-me" | quote }}
 
-# A generated proxy group is ordinary mihomo YAML after rendering.
-# 生成后的代理组仍然是普通 mihomo YAML。
 proxy-groups:
-  - name: 节点选择
+  - name: {{ $proxyGroup }}
     type: select
     proxies:
       - 主代理
-      - DIRECT
+      - {{ $groups.direct }}
 
-# String helpers can be chained with the pipeline operator.
-# 字符串函数可以使用管道操作符串联调用。
-# The following field uses the current system values in a real config field.
-# 下面的字段把当前系统值用于真实配置字段。
-external-controller: 127.0.0.1:9093
-external-controller-cors:
-  allow-origins:
-    - "*"
-  allow-private-network: true
-
-# printf formats values without invoking a shell.
-# printf 只格式化值，不会调用 shell。
-# quote returns a YAML-safe quoted string for normal scalar output.
-# quote 为普通标量输出返回带 YAML 引号的字符串。
-external-controller-unix: {{ printf "./run/%s-%s.sock" .System.OS .System.Arch | quote }}
-
-# Sprig list functions can transform a list before range.
-# Sprig 列表函数可以在 range 前处理列表。
-{{- $extraRules := list "private" "lan" -}}
-{{- $allRules := concat $ruleSets $extraRules -}}
-
-# List transformations are shown in a commented explanation.
-# 列表转换在下面以说明形式展示。
-# first $allRules
-# first $allRules
-# last $allRules
-# last $allRules
-# uniq $allRules
-# uniq $allRules
-# reverse $allRules
-# reverse $allRules
-
-# A conditional generated section can be omitted completely.
-# 条件生成的区块可以完全省略。
-{{ if hasKey (dict "enabled" true) "enabled" }}
-sniffer:
+# A block action on its own line selects whole fields per platform.
+# 独占一行的块动作可以按平台挑选整个字段。
+tun:
   enable: false
-  override-destination: true
-{{ end }}
+{{- if eq .System.OS "linux" }}
+  auto-route: true
+  auto-detect-interface: true
+{{- end }}
+  mtu: {{ toToml $tomlTun.mtu }}
 
-# Dictionary helpers are useful for assembling temporary template data.
-# 字典函数适合组装临时模板数据。
-{{- $labels := dict "platform" .System.OS "arch" .System.Arch -}}
-# The values below are examples of dictionary access syntax.
-# 下面是字典访问语法示例。
-# get $labels "platform"
-# hasKey $labels "arch"
-# keys $labels
-
-# Numeric and boolean output should normally remain unquoted.
-# 数字和布尔值输出通常不应加引号。
-# The mixed-port field above is a numeric example.
-# 上面的 mixed-port 字段是数字输出示例。
-# A boolean example can be written as ipv6: followed by an eq result.
-# 布尔值示例可以写成 ipv6: 后跟 eq 比较结果。
-
-# String-looking booleans must be quoted if they must remain strings.
-# 如果字符串形式的布尔值必须保持字符串，应加引号。
-# Example form: string-value uses the quote function with the text true.
-# 示例形式：string-value 使用 quote 函数输出文本 true。
-
-# YAML-sensitive string examples should be quoted.
-# 对 YAML 敏感的字符串示例应加引号。
-# Quote values containing colon, hash, brackets, or newlines.
-# 包含冒号、井号、方括号或换行的值应使用 quote。
-
-# The cat function reads file contents and returns them as a string.
-# cat 函数读取文件内容并返回字符串。
-# It replaces the Sprig string helper of the same name.
-# 它会覆盖 Sprig 中同名的字符串拼接函数。
-# Relative paths resolve against the configuration file directory, not the
-# 相对路径以配置文件所在目录为基准解析，而不是进程
-# process working directory, so includes work from any start directory.
-# 工作目录，因此从任意目录启动都能正常引入。
-# A glob pattern concatenates every match in sorted order.
-# glob 模式按排序顺序拼接所有匹配的文件。
-# A ** segment matches zero or more directory levels, following the path rules
-# ** 匹配零个或多个目录层级，规则与 GitHub
-# used by GitHub Actions workflow path filters.
-# Actions 工作流的路径过滤规则一致。
-# Other segments keep shell behaviour, so * never crosses a directory.
-# 其余段保持 shell 行为，* 不会跨目录匹配。
-# Directories matched by a pattern are skipped, cat only reads files.
-# 模式匹配到的目录会被跳过，cat 只读取文件。
-# Neighboring documents are separated by a newline when needed.
-# 相邻文档在必要时会用换行分隔。
-# A missing file, an empty match, or content above the output limit fails
-# 文件缺失、没有匹配项或内容超过输出上限都会
-# rendering before any YAML is decoded.
-# 在 YAML 解码前终止渲染。
-# Example form: inline every document in the subconfig directory.
-# 示例形式：内联 subconfig 目录下的所有文档。
-# cat "subconfig/*.yaml"
-# cat "subconfig/*.yaml"
-# The cat result can feed fromJson to read a JSON file.
-# cat 的结果可以传给 fromJson，用于读取 JSON 文件。
-
-# The fromJson function decodes JSON text into a value for field access.
-# fromJson 函数把 JSON 文本解码成可进行字段访问的值。
-# It accepts JSON as well as the JSONC and JSON5 derivatives: comments,
-# # 它接受 JSON 以及 JSONC、JSON5 衍生格式：注释、
-# trailing commas, unquoted keys, single quoted strings and hex numbers.
-# 尾随逗号、不带引号的键、单引号字符串与十六进制数字。
-# Malformed input stops rendering with an explicit error.
-# 无效输入会以明确的错误终止渲染。
-# Field access reads keys as template values, so compare strings with eq and
-# 字段访问把键读作模板值，字符串用 eq 比较，
-# keep the decoded types consistent with the comparison.
-# 并保证解码类型与比较目标一致。
-# Example form: assign fromJson output, then test its success field with eq
-# 示例形式：把 fromJson 结果赋值后，再用 eq 判断其 success 字段，
-# to emit a section conditionally.
-# 以条件输出区块。
-# $anytest := fromJson "{\"success\":\"true\"}"
-# $anytest := fromJson "{\"success\":\"true\"}"
-# if eq $anytest.success "true"
-# if eq $anytest.success "true"
-
-# The fromYaml and fromToml functions decode YAML and TOML the same way, so
-# fromYaml 与 fromToml 函数以同样方式解码 YAML 和 TOML，因此
-# rule files that need comments can be inlined and inspected as well.
-# 需要注释的规则文件也可以被内联和读取。
-# Example form: read a field from a decoded TOML table.
-# 示例形式：读取解码后的 TOML 表中的字段。
-# $cfg := fromToml "success = \"true\""
-# $cfg := fromToml "success = \"true\""
-
-# Execute one program directly with parsed arguments.
-# 直接执行一个程序，并解析其参数。
-# The command is not passed through a shell in this form.
-# 这种形式不会经过 shell。
-# Example form: command-value uses cmd with printf and then quote.
-# 示例形式：command-value 使用 cmd 执行 printf 后再使用 quote。
-
-# A normal command can contain several arguments.
-# 普通命令可以包含多个参数。
-# Example form: command-value uses cmd with a program and multiple arguments.
-# 示例形式：command-value 使用 cmd 执行带多个参数的程序。
-
-# Single or double quotes preserve spaces inside one argument.
-# 单引号或双引号可以保留单个参数中的空格。
-# Example form: quote the executable path when its path contains spaces.
-# 示例形式：可执行文件路径包含空格时使用引号包裹路径。
-
-# Use cmd results in if for host or tool detection.
-# 可以在 if 中使用 cmd 结果检测主机或工具。
-# Example form: use if, eq, cmd, and trim to detect a Linux host.
-# 示例形式：使用 if、eq、cmd 和 trim 检测 Linux 主机。
-
-# An unquoted pipe activates the platform shell.
-# 未被引号包裹的管道符会启用当前平台 shell。
-# Example form: use cmd with a parenthesized pipeline and then trim and quote.
-# 示例形式：使用 cmd 执行带括号的管道，再使用 trim 和 quote。
-
-# Linux and macOS use /bin/sh for pipeline commands.
-# Linux 和 macOS 的管道命令使用 /bin/sh。
-# Windows uses cmd.exe for pipeline commands.
-# Windows 的管道命令使用 cmd.exe。
-
-# Commands run again when the main config is reloaded.
-# 主配置热重载时命令会再次执行。
-# File SIGHUP rereads the file before rendering it again.
-# 文件模式的 SIGHUP 会重新读取文件后再次渲染。
-# Stdin and base64 sources rerender their retained source bytes.
-# stdin 和 base64 来源会重新渲染启动时保留的源字节。
-
-# A command failure stops template execution before YAML decoding.
-# 命令失败会在 YAML 解码前终止模板执行。
-# A command timeout is reported after thirty seconds.
-# 命令超过三十秒会返回超时错误。
-# Command stdout is limited to the template output limit.
-# 命令标准输出受模板输出上限限制。
-
-# The template command never applies this configuration to mihomo.
-# template 子命令不会把配置应用到 mihomo 运行时。
-# It only decrypts, renders, and writes the resulting YAML bytes.
-# 它只负责解密、渲染并写出最终 YAML 字节。
-
-# Whitespace trimming must be used carefully around YAML structure.
-# YAML 结构周围必须谨慎使用空白裁剪。
-# A left trim marker removes whitespace before a template action.
-# 左侧裁剪标记会删除模板动作之前的空白。
-# A right trim marker removes whitespace after a template action.
-# 右侧裁剪标记会删除模板动作之后的空白。
-# Do not trim the newline immediately after a mapping key.
-# 不要删除映射键后面的换行。
-
-# Providers themselves are not rendered by the main-config template stage.
-# provider 文件本身不会经过主配置模板阶段渲染。
-# Only the main configuration containing these provider definitions is rendered.
-# 只有包含 provider 定义的主配置会被渲染。
-
-# Complete Sprig support also includes date, random, path, encoding, and crypto helpers.
-# 完整 Sprig 还包括日期、随机数、路径、编码和加密函数。
-# Such functions can make reload results depend on host state or current time.
-# 这些函数可能使热重载结果依赖主机状态或当前时间。
-
-# Use the template subcommand to inspect the exact generated YAML.
-# 使用 template 子命令可以查看准确生成的 YAML。
+# Quote values that contain YAML punctuation: colon, hash, brackets and newlines.
+# 含冒号、井号、方括号或换行的值应使用 quote。
+#
+# Complete Sprig support also covers date, random, path and crypto helpers, which
+# make a reload depend on host state or on the current time.
+# 完整的 Sprig 还包含日期、随机数、路径与加密函数，它们会让热重载的结果依赖主机
+# 状态或当前时间。
+#
+# Run `mihomo template` on this file to inspect the generated YAML.
+# 对本文件执行 `mihomo template` 可以查看准确生成的 YAML。

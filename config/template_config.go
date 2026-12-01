@@ -3,16 +3,19 @@ package config
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -21,10 +24,19 @@ import (
 	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/component/age"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/log"
 	"github.com/shoobyban/json5"
 )
 
 const maxTemplateOutput = 8 << 20
+
+// maxTemplateDepth bounds tpl nesting so a file that renders itself fails with
+// an explicit error instead of exhausting the stack.
+const maxTemplateDepth = 16
+
+// errTemplateDepth is returned unchanged through every nesting level so the
+// caller sees one line instead of a chain of "error calling tpl" wrappers.
+var errTemplateDepth = fmt.Errorf("tpl nesting exceeds %d levels", maxTemplateDepth)
 
 const templateCommandTimeout = 30 * time.Second
 
@@ -61,10 +73,7 @@ func androidGetSettings(namespace, key string) string {
 	switch namespace {
 	case "system", "secure", "global", "vendor":
 	default:
-		fmt.Errorf(
-			"[androidGetSettings] invalid android settings namespace: %q",
-			namespace,
-		)
+		log.Warnln("[androidGetSettings] invalid android settings namespace: %q", namespace)
 		return ""
 	}
 
@@ -75,6 +84,12 @@ func androidGetSettings(namespace, key string) string {
 
 	return strings.TrimSpace(string(out))
 }
+
+// templateData memoizes newTemplateData so the host lookups run once per
+// process, avoiding repeated Android hostname probes that shell out several
+// times each. The trade-off is that System.HostName keeps the value sampled
+// at first render even if the host is renamed while mihomo is running.
+var templateData = sync.OnceValue(newTemplateData)
 
 func newTemplateData() TemplateData {
 	return TemplateData{
@@ -100,14 +115,12 @@ func newTemplateData() TemplateData {
 						return name
 					}
 
-					fmt.Errorf(
-						"[System.HostName] all Android hostname queries returned empty, fallback to os.Hostname()",
-					)
+					log.Warnln("[System.HostName] all Android hostname queries returned empty, fallback to os.Hostname()")
 				}
 
 				name, err := os.Hostname()
 				if err != nil {
-					fmt.Errorf("[System.HostName] os.Hostname() failed: %v", err)
+					log.Warnln("[System.HostName] os.Hostname() failed: %v", err)
 					return ""
 				}
 
@@ -117,7 +130,7 @@ func newTemplateData() TemplateData {
 	}
 }
 
-func templateFuncMap() template.FuncMap {
+func templateFuncMap(renderer *templateRenderer) template.FuncMap {
 	funcs := sprig.TxtFuncMap()
 	funcs["env"] = func(name string) (string, error) {
 		value, ok := os.LookupEnv(name)
@@ -139,6 +152,27 @@ func templateFuncMap() template.FuncMap {
 			return "", fmt.Errorf("environment variable %q is not set", missing)
 		}
 		return expanded, nil
+	}
+	funcs["envOr"] = func(name, fallback string) string {
+		if value, ok := os.LookupEnv(name); ok {
+			return value
+		}
+		return fallback
+	}
+	funcs["toYaml"] = templateToYAML
+	funcs["toToml"] = templateToTOML
+	funcs["tpl"] = func(text string, data interface{}) (string, error) {
+		if text == "" {
+			return "", nil
+		}
+		out, err := renderer.render("mihomo-tpl", []byte(text), data)
+		if err != nil {
+			if errors.Is(err, errTemplateDepth) {
+				return "", errTemplateDepth
+			}
+			return "", err
+		}
+		return string(out), nil
 	}
 	funcs["cmd"] = runTemplateCommand
 	funcs["include"] = templateInclude
@@ -424,6 +458,40 @@ func templateFromTOML(value string) (interface{}, error) {
 	return output, nil
 }
 
+// templateToYAML encodes a value back to YAML. The trailing newline is
+// removed only when doing so still round-trips: a value like "foo\n" is
+// marshalled as a block scalar whose final newline is significant, so
+// trimming it would silently change the value. Plain documents (maps, lists,
+// newline-free scalars) still lose their newline so they can be embedded in
+// another scalar without leaving a blank line behind.
+func templateToYAML(value interface{}) (string, error) {
+	out, err := yaml.Marshal(value)
+	if err != nil {
+		return "", fmt.Errorf("invalid YAML value: %w", err)
+	}
+	rendered := string(out)
+	if trimmed := strings.TrimRight(rendered, "\n"); trimmed != rendered {
+		var decoded interface{}
+		if yaml.Unmarshal([]byte(trimmed), &decoded) == nil && reflect.DeepEqual(decoded, value) {
+			rendered = trimmed
+		}
+	}
+	return rendered, nil
+}
+
+// templateToTOML encodes a value back to TOML. A nil value has no TOML
+// representation; report it as an error instead of letting toml.Marshal panic.
+func templateToTOML(value interface{}) (string, error) {
+	if value == nil {
+		return "", fmt.Errorf("invalid TOML value: value is nil")
+	}
+	out, err := toml.Marshal(value)
+	if err != nil {
+		return "", fmt.Errorf("invalid TOML value: %w", err)
+	}
+	return strings.TrimRight(string(out), "\n"), nil
+}
+
 func runTemplateCommand(command string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), templateCommandTimeout)
 	defer cancel()
@@ -530,18 +598,6 @@ func containsTemplatePipeline(command string) bool {
 type templateCommandArg struct {
 	value      string
 	expandable bool
-}
-
-func splitTemplateCommand(command string) ([]string, error) {
-	args, err := splitTemplateCommandArgs(command)
-	if err != nil {
-		return nil, err
-	}
-	values := make([]string, len(args))
-	for index, arg := range args {
-		values[index] = arg.value
-	}
-	return values, nil
 }
 
 func splitTemplateCommandArgs(command string) ([]templateCommandArg, error) {
@@ -711,20 +767,39 @@ func (b *limitedCommandOutput) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-func renderTemplate(buf []byte) ([]byte, error) {
-	tpl, err := template.New("mihomo-config").Option("missingkey=error").Funcs(templateFuncMap()).Parse(string(buf))
+// templateRenderer keeps the nesting depth of tpl calls. Each call registers
+// the func map again so the nested template can nest further, and depth is
+// checked before parsing so a self-referencing file stops with a clear error.
+type templateRenderer struct {
+	depth int
+}
+
+func (r *templateRenderer) render(name string, buf []byte, data interface{}) ([]byte, error) {
+	if r.depth >= maxTemplateDepth {
+		return nil, errTemplateDepth
+	}
+	tpl, err := template.New(name).Option("missingkey=error").Funcs(templateFuncMap(r)).Parse(string(buf))
 	if err != nil {
 		return nil, fmt.Errorf("config template parse: %w", err)
 	}
 
 	var out limitedBuffer
-	if err := tpl.Execute(&out, newTemplateData()); err != nil {
+	r.depth++
+	defer func() { r.depth-- }()
+	if err := tpl.Execute(&out, data); err != nil {
+		if errors.Is(err, errTemplateDepth) {
+			return nil, errTemplateDepth
+		}
 		return nil, fmt.Errorf("config template execute: %w", err)
 	}
 	if out.exceeded {
 		return nil, fmt.Errorf("config template output exceeds 8 MiB")
 	}
 	return out.buf.Bytes(), nil
+}
+
+func renderTemplate(buf []byte) ([]byte, error) {
+	return (&templateRenderer{}).render("mihomo-config", buf, templateData())
 }
 
 func RenderTemplateBytes(buf []byte, secretKeys ...string) ([]byte, error) {

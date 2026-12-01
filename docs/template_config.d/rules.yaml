@@ -1,0 +1,7 @@
+# Fragment for ../template_config.yaml: include returns these bytes unexecuted,
+# so tpl is required to turn .ruleSet and .group into values. Its dot is the dict
+# passed as the second tpl argument.
+# 供 ../template_config.yaml 使用的片段：include 原样返回这些字节而不执行，
+# 因此需要 tpl 把 .ruleSet 与 .group 变成具体值。它的 . 就是 tpl 第二个参数传入的
+# 那个字典。
+  - RULE-SET,{{ .ruleSet }},{{ .group }}
