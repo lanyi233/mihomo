@@ -28,6 +28,7 @@ import (
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/rules/provider"
 
+	yq "github.com/metacubex/yq/cmd"
 	"go.uber.org/automaxprocs/maxprocs"
 )
 
@@ -123,6 +124,15 @@ func main() {
 
 	if len(os.Args) > 1 && os.Args[1] == "template" {
 		os.Exit(templateMain(os.Args[2:]))
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "yq" {
+		command := yq.New()
+		command.SetArgs(os.Args[2:])
+		if err := command.Execute(); err != nil {
+			os.Exit(1)
+		}
+		return
 	}
 
 	if version {
